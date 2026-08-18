@@ -8,7 +8,9 @@ const STORAGE_KEYS = {
   showQuickLinks: "liquid-tab-show-quick-links",
   quickLinks: "liquid-tab-quick-links",
   wallpaper: "liquid-tab-wallpaper",
-  recent: "liquid-tab-recent"
+  recent: "liquid-tab-recent",
+  history: "liquid-tab-history",
+  suggestDebug: "liquid-tab-suggest-debug"
 };
 
 const SEARCH_ENGINES = {
@@ -55,9 +57,10 @@ const CROP_PRESETS = {
 };
 const MAX_WALLPAPER_LENGTH = 1800000;
 const MAX_RECENT_ITEMS = 4;
+const MAX_HISTORY_ITEMS = 48;
 const MAX_QUICK_LINKS = 8;
-const MAX_SEARCH_SUGGESTIONS = 7;
-const MAX_LOCAL_SEARCH_SUGGESTIONS = 5;
+const MAX_SEARCH_SUGGESTIONS = 10;
+const MAX_LOCAL_SEARCH_SUGGESTIONS = 8;
 const SEARCH_SUGGESTION_DEBOUNCE_MS = 140;
 const SEARCH_SUGGEST_API_ENDPOINT = "/api/suggest";
 const MOBILE_LIQUID_TARGET_SELECTOR = ".search-shell .liquid-lens, #recent-shell .liquid-lens, .dock-shell .liquid-lens, .quick-card .liquid-lens, .hero-tool .liquid-lens";
@@ -201,6 +204,19 @@ const PERSISTED_STATE_FIELDS = {
     read: (value) => parseRecentEntries(value),
     write: (value) => JSON.stringify(value),
     shouldClear: (value) => !Array.isArray(value) || !value.length
+  },
+  history: {
+    storageKey: STORAGE_KEYS.history,
+    defaultValue: [],
+    read: (value) => parseHistoryEntries(value),
+    write: (value) => JSON.stringify(value),
+    shouldClear: (value) => !Array.isArray(value) || !value.length
+  },
+  suggestDebug: {
+    storageKey: STORAGE_KEYS.suggestDebug,
+    defaultValue: false,
+    read: (value) => value === "true",
+    write: (value) => String(value)
   }
 };
 
@@ -251,7 +267,9 @@ function createInitialState() {
     showQuickLinks: readStateField("showQuickLinks"),
     quickLinks: readStateField("quickLinks"),
     wallpaper: readStateField("wallpaper"),
-    recent: readStateField("recent")
+    recent: readStateField("recent"),
+    history: readStateField("history"),
+    suggestDebug: readStateField("suggestDebug")
   };
 }
 
@@ -314,6 +332,7 @@ const stateStore = {
     renderRecentEntries();
   },
   clearRecent() {
+    this.write("history", []);
     this.replaceRecent([]);
   },
   replaceQuickLinks(entries) {
@@ -370,6 +389,8 @@ const quickLinkSubmit = document.getElementById("quick-link-submit");
 const quickLinkManager = document.getElementById("quick-link-manager");
 const quickLinkMeta = document.getElementById("quick-link-meta");
 const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+const overlayScrollbar = document.getElementById("overlay-scrollbar");
+const overlayScrollbarThumb = document.getElementById("overlay-scrollbar-thumb");
 
 let liquidLenses = [];
 let liquidGlassReady = false;
@@ -396,6 +417,10 @@ let searchSuggestionActiveIndex = -1;
 let searchSuggestionItems = [];
 let searchSuggestionRenderedQuery = "";
 let searchSuggestionAbortController = null;
+let overlayScrollbarFrame = 0;
+let overlayScrollbarHideTimer = 0;
+let overlayScrollbarResizeObserver = null;
+let overlayScrollbarDrag = null;
 let mobileLiquidSnapshotUrl = "";
 let mobileLiquidSnapshotWidth = 0;
 let mobileLiquidSnapshotHeight = 0;
@@ -497,10 +522,63 @@ function parseRecentEntries(rawValue) {
 
     return parsed
       .filter((entry) => entry && typeof entry.url === "string" && typeof entry.title === "string")
+      .map((entry) => normalizeStoredHistoryEntry(entry))
+      .filter(Boolean)
       .slice(0, MAX_RECENT_ITEMS);
   } catch (error) {
     return [];
   }
+}
+
+function parseHistoryEntries(rawValue) {
+  if (!rawValue) {
+    return [];
+  }
+
+  try {
+    const parsed = JSON.parse(rawValue);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+
+    return parsed
+      .map((entry) => normalizeStoredHistoryEntry(entry))
+      .filter(Boolean)
+      .sort((left, right) => (right.lastVisitedAt || 0) - (left.lastVisitedAt || 0))
+      .slice(0, MAX_HISTORY_ITEMS);
+  } catch (error) {
+    return [];
+  }
+}
+
+function normalizeStoredHistoryEntry(entry) {
+  if (!entry || typeof entry.url !== "string" || typeof entry.title !== "string") {
+    return null;
+  }
+
+  const title = entry.title.trim().slice(0, 96);
+  const url = entry.url.trim();
+  if (!title || !url || !looksLikeUrl(url)) {
+    return null;
+  }
+
+  const lastVisitedAt = Number.isFinite(Number(entry.lastVisitedAt)) ? Number(entry.lastVisitedAt) : 0;
+  const firstVisitedAt = Number.isFinite(Number(entry.firstVisitedAt)) ? Number(entry.firstVisitedAt) : lastVisitedAt;
+  const visitCount = Math.max(1, Math.min(999, Math.floor(Number(entry.visitCount || entry.visits || 1))));
+
+  return {
+    title,
+    url: normalizeUrl(url),
+    meta: typeof entry.meta === "string" ? entry.meta.trim().slice(0, 96) : "",
+    type: entry.type === "search" ? "search" : "link",
+    engineLabel: typeof entry.engineLabel === "string" ? entry.engineLabel.trim().slice(0, 32) : "",
+    visitCount,
+    firstVisitedAt,
+    lastVisitedAt,
+    lastProviderType: typeof entry.lastProviderType === "string" ? entry.lastProviderType.trim().slice(0, 32) : "",
+    lastBadge: typeof entry.lastBadge === "string" ? entry.lastBadge.trim().slice(0, 16) : "",
+    lastQuery: typeof entry.lastQuery === "string" ? entry.lastQuery.trim().slice(0, 96) : ""
+  };
 }
 
 function cloneQuickLinks(links) {
@@ -561,10 +639,94 @@ function getInitials(title) {
 
 function formatRecentMeta(entry) {
   if (entry.type === "search") {
-    return `${entry.engineLabel || "搜索"} · ${entry.meta || "刚刚访问"}`;
+    const visitCopy = entry.visitCount > 1 ? ` · ${entry.visitCount} 次` : "";
+    return `${entry.engineLabel || "搜索"} · ${entry.meta || "刚刚访问"}${visitCopy}`;
   }
 
-  return entry.meta || getHostLabel(entry.url);
+  const visitCopy = entry.visitCount > 1 ? ` · ${entry.visitCount} 次` : "";
+  return `${entry.meta || getHostLabel(entry.url)}${visitCopy}`;
+}
+
+function getHistoryEntriesForSuggestions() {
+  const historyEntries = Array.isArray(state.history) ? state.history : [];
+  if (historyEntries.length) {
+    return historyEntries;
+  }
+
+  return Array.isArray(state.recent) ? state.recent : [];
+}
+
+function createHistoryEntryKey(entry) {
+  if (!entry) {
+    return "";
+  }
+
+  if (entry.type === "search") {
+    return `search:${entry.engineLabel || ""}:${normalizeSearchSuggestionKeyText(entry.title || "")}`;
+  }
+
+  return entry.url ? `url:${normalizeSearchSuggestionUrlKey(entry.url)}` : "";
+}
+
+function getHistorySignalFeatures(entry, itemProviderType = "") {
+  if (!entry) {
+    return {
+      frequencyScore: 0,
+      recencyScore: 0,
+      providerAffinityScore: 0
+    };
+  }
+
+  const visitCount = Math.max(1, Number(entry.visitCount || 1));
+  const frequencyScore = Math.min(72, Math.log2(visitCount + 1) * 24);
+  const ageMs = Date.now() - Number(entry.lastVisitedAt || 0);
+  let recencyScore = 0;
+
+  if (Number.isFinite(ageMs) && ageMs >= 0) {
+    const ageDays = ageMs / 86400000;
+    if (ageDays < 0.02) {
+      recencyScore = 56;
+    } else if (ageDays < 1) {
+      recencyScore = 42;
+    } else if (ageDays < 7) {
+      recencyScore = 28;
+    } else if (ageDays < 30) {
+      recencyScore = 14;
+    } else {
+      recencyScore = 4;
+    }
+  }
+
+  const providerAffinityScore = entry.lastProviderType && entry.lastProviderType === itemProviderType ? 10 : 0;
+
+  return {
+    frequencyScore: Math.round(frequencyScore),
+    recencyScore,
+    providerAffinityScore
+  };
+}
+
+function createBehaviorLabel(entry) {
+  if (!entry?.lastVisitedAt) {
+    return "";
+  }
+
+  const ageMinutes = Math.floor((Date.now() - entry.lastVisitedAt) / 60000);
+  if (ageMinutes < 1) {
+    return "刚刚访问";
+  }
+
+  if (ageMinutes < 60) {
+    return `${ageMinutes} 分钟前`;
+  }
+
+  const ageHours = Math.floor(ageMinutes / 60);
+  if (ageHours < 24) {
+    return `${ageHours} 小时前`;
+  }
+
+  const ageDays = Math.floor(ageHours / 24);
+  return `${ageDays} 天前`;
 }
 
 function getSearchEngineLabel(engine = state.engine) {
@@ -605,12 +767,43 @@ function matchesSearchSuggestionText(value, query) {
   return normalizeSearchSuggestionText(value).toLocaleLowerCase().includes(query.toLocaleLowerCase());
 }
 
-function createSearchSuggestionKey(item) {
-  const basis = item.url || item.value || item.label || "";
-  return `${item.action}:${basis.toLocaleLowerCase()}`;
+function normalizeSearchSuggestionKeyText(value) {
+  return normalizeSearchSuggestionText(value)
+    .toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}\u3400-\u9fff]+/gu, " ")
+    .trim();
 }
 
-function pushSearchSuggestion(items, seen, item) {
+function normalizeSearchSuggestionUrlKey(url) {
+  if (!url) {
+    return "";
+  }
+
+  try {
+    const parsedUrl = new URL(url);
+    parsedUrl.hash = "";
+    parsedUrl.search = "";
+    parsedUrl.hostname = parsedUrl.hostname.replace(/^www\./, "");
+    return parsedUrl.toString().replace(/\/$/, "").toLocaleLowerCase();
+  } catch (error) {
+    return String(url).toLocaleLowerCase();
+  }
+}
+
+function createSearchSuggestionKey(item) {
+  if (item.entityId) {
+    return `entity:${item.entityId}`;
+  }
+
+  if (item.url) {
+    return `url:${normalizeSearchSuggestionUrlKey(item.url)}`;
+  }
+
+  const basis = item.url || item.value || item.label || "";
+  return `${item.action}:${normalizeSearchSuggestionKeyText(basis)}`;
+}
+
+function pushSearchSuggestion(items, item) {
   if (!item || !item.label) {
     return;
   }
@@ -622,20 +815,219 @@ function pushSearchSuggestion(items, seen, item) {
 
   const value = normalizeSearchSuggestionText(item.value || label);
   const url = typeof item.url === "string" ? item.url : "";
-  const dedupeKey = `${item.action}:${(url || value).toLocaleLowerCase()}`;
-  if (seen.has(dedupeKey)) {
-    return;
-  }
-
-  seen.add(dedupeKey);
+  const priority = Number(item.relevance || item.priority) || 0;
   items.push({
     ...item,
     label,
     value,
     url,
-    priority: Number(item.priority) || 0,
+    priority,
     key: createSearchSuggestionKey({ ...item, label, value, url })
   });
+}
+
+function getSearchSuggestionProviderType(item) {
+  if (item.providerType) {
+    return item.providerType;
+  }
+
+  if (item.badge === "最近" && item.action === "search") {
+    return "recent_search";
+  }
+
+  if (item.badge === "最近") {
+    return "recent_link";
+  }
+
+  if (item.badge === "快捷") {
+    return "quick_link";
+  }
+
+  if (item.badge === "直达") {
+    return "direct";
+  }
+
+  if (item.badge === "搜索") {
+    return "typed_search";
+  }
+
+  if (item.badge === "常用") {
+    return "zero";
+  }
+
+  return item.action === "navigate" ? "site" : "primary_engine";
+}
+
+const LOCAL_QUERY_INTENT_SETS = [
+  {
+    pattern: /黑寡妇|black\s*widow/i,
+    meta: "本地实体联想",
+    values: [
+      "黑寡妇 蜘蛛",
+      "黑寡妇演员",
+      "黑寡妇键盘",
+      "黑寡妇v4",
+      "黑寡妇蜘蛛v3",
+      "黑寡妇蜘蛛v4",
+      "黑寡妇英文",
+      "黑寡妇 丝之歌"
+    ]
+  },
+  {
+    pattern: /chrome|omnibox|浏览器|地址栏/i,
+    meta: "浏览器相关联想",
+    values: [
+      "{q} 设置",
+      "{q} 插件",
+      "{q} 下载",
+      "{q} 快捷键",
+      "{q} 地址栏",
+      "{q} 搜索建议",
+      "{q} 历史记录",
+      "{q} 实验功能"
+    ]
+  },
+  {
+    pattern: /github|git|代码|仓库|repo/i,
+    meta: "开发相关联想",
+    values: [
+      "{q} actions",
+      "{q} pages",
+      "{q} ssh",
+      "{q} token",
+      "{q} copilot",
+      "{q} release",
+      "{q} webhook",
+      "{q} api"
+    ]
+  },
+  {
+    pattern: /openai|chatgpt|gpt|ai|大模型|人工智能/i,
+    meta: "AI 相关联想",
+    values: [
+      "{q} api",
+      "{q} 登录",
+      "{q} 模型",
+      "{q} 价格",
+      "{q} 文档",
+      "{q} 图片生成",
+      "{q} 视频",
+      "{q} 提示词"
+    ]
+  },
+  {
+    pattern: /iphone|ios|苹果手机|苹果/i,
+    meta: "设备相关联想",
+    values: [
+      "{q} 价格",
+      "{q} 参数",
+      "{q} 对比",
+      "{q} 壁纸",
+      "{q} 维修",
+      "{q} 快捷指令",
+      "{q} 发布会",
+      "{q} 官网"
+    ]
+  },
+  {
+    pattern: /键盘|鼠标|耳机|显示器|显卡|机械|电脑|硬盘/i,
+    meta: "硬件相关联想",
+    values: [
+      "{q} 驱动",
+      "{q} 价格",
+      "{q} 评测",
+      "{q} 参数",
+      "{q} 固件",
+      "{q} 说明书",
+      "{q} 对比",
+      "{q} 维修"
+    ]
+  },
+  {
+    pattern: /电影|演员|导演|漫威|剧集|动漫|动画|游戏|steam/i,
+    meta: "娱乐内容联想",
+    values: [
+      "{q}演员",
+      "{q}剧情",
+      "{q}结局",
+      "{q}彩蛋",
+      "{q}预告",
+      "{q}影评",
+      "{q}在线观看",
+      "{q}原著"
+    ]
+  }
+];
+
+function getFallbackQueryExpansionValues(query) {
+  const containsCjkQuery = /[\u3400-\u9fff]/.test(query);
+
+  if (containsCjkQuery) {
+    return [
+      "{q}是什么",
+      "{q}怎么读",
+      "{q}百科",
+      "{q}官网",
+      "{q}图片",
+      "{q}最新消息"
+    ];
+  }
+
+  return [
+    "{q} official",
+    "{q} docs",
+    "{q} github",
+    "{q} reddit",
+    "{q} review",
+    "{q} download"
+  ];
+}
+
+function fillQueryExpansionValue(template, query) {
+  return template.includes("{q}") ? template.replaceAll("{q}", query) : template;
+}
+
+function createLocalQueryExpansionItems(query, engineLabel, limit = 8) {
+  const normalizedQuery = normalizeSearchSuggestionText(query);
+  if (!normalizedQuery || looksLikeUrl(normalizedQuery)) {
+    return [];
+  }
+
+  const matchedSet = LOCAL_QUERY_INTENT_SETS.find((set) => set.pattern.test(normalizedQuery));
+  const templates = matchedSet ? matchedSet.values : getFallbackQueryExpansionValues(normalizedQuery);
+  const meta = matchedSet ? matchedSet.meta : `${engineLabel} 搜索兜底`;
+  const templateLimit = matchedSet ? limit : Math.min(limit, 3);
+
+  return templates
+    .map((template) => fillQueryExpansionValue(template, normalizedQuery))
+    .filter((value) => value && value !== normalizedQuery)
+    .slice(0, templateLimit)
+    .map((value, index) => ({
+      label: value,
+      value,
+      action: "search",
+      badge: "建议",
+      icon: "S",
+      meta,
+      providerType: "query_template",
+      priority: 740 - index * 10
+    }));
+}
+
+function getLocalQueryExpansionLimit(remoteSuggestions) {
+  const remoteCount = Array.isArray(remoteSuggestions)
+    ? remoteSuggestions.filter((item) => item && item.providerType !== "query_template").length
+    : 0;
+
+  if (remoteCount >= 7) {
+    return 1;
+  }
+
+  if (remoteCount >= 4) {
+    return 3;
+  }
+
+  return 8;
 }
 
 function getSearchSuggestionMatchScore(item, query) {
@@ -676,28 +1068,133 @@ function getSearchSuggestionMatchScore(item, query) {
   return 0;
 }
 
+const SEARCH_SUGGESTION_PROVIDER_DEMOTIONS = {
+  typed_search: 0,
+  direct: 0,
+  recent_link: 0,
+  recent_search: 12,
+  quick_link: 16,
+  zero: 36,
+  query_template: 20,
+  primary_engine: 0,
+  secondary_engine: 30,
+  entity: 8,
+  site: 12,
+  content: 36,
+  root: 58,
+  spell: 18
+};
+
+const SEARCH_SUGGESTION_PROVIDER_QUOTAS = {
+  typed_search: 1,
+  direct: 1,
+  recent_link: 3,
+  recent_search: 3,
+  quick_link: 3,
+  zero: 4,
+  query_template: 8,
+  primary_engine: 4,
+  secondary_engine: 2,
+  entity: 2,
+  site: 2,
+  content: 2,
+  root: 1,
+  spell: 1
+};
+
+const SEARCH_SUGGESTION_FEATURE_WEIGHTS = {
+  basePriority: 1,
+  textMatchScore: 1,
+  navigationScore: 1,
+  zeroInputScore: 1,
+  frequencyScore: 1,
+  recencyScore: 1,
+  providerAffinityScore: 1,
+  providerDemotion: -1
+};
+
+function createSearchSuggestionFeatureVector(item, query, providerType) {
+  const historyFeatures = getHistorySignalFeatures(item, providerType);
+
+  return {
+    basePriority: item.priority,
+    textMatchScore: getSearchSuggestionMatchScore(item, query),
+    navigationScore: item.action === "navigate" ? 8 : 0,
+    zeroInputScore: query ? 0 : providerType === "recent_link" || providerType === "quick_link" ? 72 : 0,
+    frequencyScore: historyFeatures.frequencyScore,
+    recencyScore: historyFeatures.recencyScore,
+    providerAffinityScore: historyFeatures.providerAffinityScore,
+    providerDemotion: SEARCH_SUGGESTION_PROVIDER_DEMOTIONS[providerType] || 0
+  };
+}
+
+function scoreSearchSuggestionFeatures(features) {
+  return Math.round(Object.entries(SEARCH_SUGGESTION_FEATURE_WEIGHTS).reduce((score, [featureName, weight]) => (
+    score + (Number(features[featureName]) || 0) * weight
+  ), 0));
+}
+
+function scoreSearchSuggestionItem(item, query, index) {
+  const providerType = getSearchSuggestionProviderType(item);
+  const features = createSearchSuggestionFeatureVector(item, query, providerType);
+
+  return {
+    ...item,
+    providerType,
+    _index: index,
+    _features: features,
+    _score: scoreSearchSuggestionFeatures(features)
+  };
+}
+
 function sortSearchSuggestionItems(items, query) {
-  return items
-    .map((item, index) => ({
-      ...item,
-      _index: index,
-      _score: item.priority + getSearchSuggestionMatchScore(item, query) + (item.action === "navigate" ? 6 : 0)
-    }))
+  const bestByKey = new Map();
+
+  items.forEach((item, index) => {
+    const scored = scoreSearchSuggestionItem(item, query, index);
+    const previous = bestByKey.get(scored.key);
+
+    if (!previous || scored._score > previous._score) {
+      bestByKey.set(scored.key, scored);
+    }
+  });
+
+  const providerCounts = {};
+  const ranked = Array.from(bestByKey.values())
     .sort((left, right) => (
       right._score - left._score ||
       left.label.length - right.label.length ||
       left._index - right._index
-    ))
+    ));
+
+  const culled = [];
+  ranked.forEach((item) => {
+    const providerType = item.providerType;
+    const quota = SEARCH_SUGGESTION_PROVIDER_QUOTAS[providerType] || MAX_SEARCH_SUGGESTIONS;
+    const count = providerCounts[providerType] || 0;
+
+    if (count >= quota) {
+      return;
+    }
+
+    providerCounts[providerType] = count + 1;
+    culled.push(item);
+  });
+
+  return culled
     .slice(0, MAX_SEARCH_SUGGESTIONS)
-    .map(({ _index, _score, ...item }) => item);
+    .map(({ _index, _score, _features, ...item }) => (
+      state.suggestDebug
+        ? { ...item, debugScore: _score, debugFeatures: _features }
+        : item
+    ));
 }
 
 function buildSearchSuggestionItems(query, remoteSuggestions = []) {
   const normalizedQuery = normalizeSearchSuggestionText(query);
   const engineLabel = getSearchEngineLabel();
   const items = [];
-  const seen = new Set();
-  const recentEntries = state.recent.slice();
+  const recentEntries = getHistoryEntriesForSuggestions();
   const matchingRecentSearches = recentEntries.filter((entry) => (
     entry.type === "search" &&
     matchesSearchSuggestionText(entry.title, normalizedQuery)
@@ -717,19 +1214,20 @@ function buildSearchSuggestionItems(query, remoteSuggestions = []) {
   ));
 
   if (normalizedQuery) {
-    pushSearchSuggestion(items, seen, {
-      label: normalizedQuery,
+    pushSearchSuggestion(items, {
+      label: `${normalizedQuery} - ${engineLabel} 搜索`,
       value: normalizedQuery,
       action: "search",
       badge: "搜索",
       icon: "S",
       meta: `在 ${engineLabel} 中搜索`,
+      providerType: "typed_search",
       priority: 940
     });
 
     if (looksLikeUrl(normalizedQuery)) {
       const normalizedUrl = normalizeUrl(normalizedQuery);
-      pushSearchSuggestion(items, seen, {
+      pushSearchSuggestion(items, {
         label: getHostLabel(normalizedUrl),
         value: normalizedQuery,
         url: normalizedUrl,
@@ -740,41 +1238,57 @@ function buildSearchSuggestionItems(query, remoteSuggestions = []) {
         title: getHostLabel(normalizedUrl),
         recentMeta: "网址直达",
         recentType: "link",
+        providerType: "direct",
         priority: 1020
       });
     }
+
+    const localExpansionLimit = getLocalQueryExpansionLimit(remoteSuggestions);
+    createLocalQueryExpansionItems(normalizedQuery, engineLabel, localExpansionLimit).forEach((item) => {
+      pushSearchSuggestion(items, item);
+    });
   }
 
   matchingRecentSearches.slice(0, MAX_LOCAL_SEARCH_SUGGESTIONS).forEach((entry) => {
-    pushSearchSuggestion(items, seen, {
+    const behaviorLabel = createBehaviorLabel(entry);
+    pushSearchSuggestion(items, {
       label: entry.title,
       value: entry.title,
       action: "search",
       badge: "最近",
       icon: "R",
-      meta: formatRecentMeta(entry),
+      meta: behaviorLabel ? `${formatRecentMeta(entry)} · ${behaviorLabel}` : formatRecentMeta(entry),
+      providerType: "recent_search",
+      visitCount: entry.visitCount,
+      lastVisitedAt: entry.lastVisitedAt,
+      lastProviderType: entry.lastProviderType,
       priority: 760
     });
   });
 
   matchingRecentLinks.slice(0, MAX_LOCAL_SEARCH_SUGGESTIONS).forEach((entry) => {
-    pushSearchSuggestion(items, seen, {
+    const behaviorLabel = createBehaviorLabel(entry);
+    pushSearchSuggestion(items, {
       label: entry.title,
       value: entry.title,
       url: entry.url,
       action: "navigate",
       badge: "最近",
       icon: getInitials(entry.title),
-      meta: `最近访问 · ${getHostLabel(entry.url)}`,
+      meta: behaviorLabel ? `${behaviorLabel} · ${getHostLabel(entry.url)}` : `最近访问 · ${getHostLabel(entry.url)}`,
       title: entry.title,
       recentMeta: entry.meta || getHostLabel(entry.url),
       recentType: entry.type || "link",
+      providerType: "recent_link",
+      visitCount: entry.visitCount,
+      lastVisitedAt: entry.lastVisitedAt,
+      lastProviderType: entry.lastProviderType,
       priority: 910
     });
   });
 
   matchingQuickLinks.slice(0, MAX_LOCAL_SEARCH_SUGGESTIONS).forEach((entry) => {
-    pushSearchSuggestion(items, seen, {
+    pushSearchSuggestion(items, {
       label: entry.title,
       value: entry.title,
       url: entry.url,
@@ -785,12 +1299,32 @@ function buildSearchSuggestionItems(query, remoteSuggestions = []) {
       title: entry.title,
       recentMeta: getHostLabel(entry.url),
       recentType: "link",
+      providerType: "quick_link",
       priority: 880
     });
   });
 
+  if (!normalizedQuery) {
+    DEFAULT_QUICK_LINKS.forEach((entry, index) => {
+      pushSearchSuggestion(items, {
+        label: entry.title,
+        value: entry.title,
+        url: entry.url,
+        action: "navigate",
+        badge: "常用",
+        icon: getInitials(entry.title),
+        meta: `常用入口 · ${getHostLabel(entry.url)}`,
+        title: entry.title,
+        recentMeta: getHostLabel(entry.url),
+        recentType: "link",
+        providerType: "zero",
+        priority: 760 - index * 18
+      });
+    });
+  }
+
   remoteSuggestions.forEach((item) => {
-    pushSearchSuggestion(items, seen, item);
+    pushSearchSuggestion(items, item);
   });
 
   return sortSearchSuggestionItems(items, normalizedQuery);
@@ -916,8 +1450,8 @@ function updateSearchSuggestionHeader(query, remoteStats = {}) {
   }
 
   if (!query) {
-    searchSuggestTitle.textContent = "最近搜索与快捷方式";
-    searchSuggestMeta.textContent = "桌面端";
+    searchSuggestTitle.textContent = "零输入推荐";
+    searchSuggestMeta.textContent = "最近记录 + 快捷入口 + 常用站点";
     return;
   }
 
@@ -930,6 +1464,21 @@ function updateSearchSuggestionHeader(query, remoteStats = {}) {
   const searchCount = Number(remoteStats.searchCount) || 0;
   const contentCount = Number(remoteStats.contentCount) || 0;
   const rootCount = Number(remoteStats.rootCount) || 0;
+  const entityCount = Number(remoteStats.entityCount) || 0;
+  const siteCount = Number(remoteStats.siteCount) || 0;
+  const spellCount = Number(remoteStats.spellCount) || 0;
+
+  if (spellCount > 0) {
+    searchSuggestTitle.textContent = "拼写容错联想";
+    searchSuggestMeta.textContent = "站点索引 + 实体索引 + 搜索建议";
+    return;
+  }
+
+  if (entityCount > 0 || siteCount > 0) {
+    searchSuggestTitle.textContent = "站点与实体联想";
+    searchSuggestMeta.textContent = `${getSearchEngineLabel()} + 本地记录 + 实体索引`;
+    return;
+  }
 
   if (contentCount > 0 && rootCount > 1) {
     searchSuggestTitle.textContent = "词根 + 联网内容联想";
@@ -975,6 +1524,40 @@ function syncSearchSuggestionActiveState() {
   }
 }
 
+function formatSearchSuggestionDebugInfo(item) {
+  if (!state.suggestDebug) {
+    return "";
+  }
+
+  const features = item.debugFeatures || {};
+  const parts = [
+    `score ${Math.round(Number(item.debugScore || item.relevance || item.priority || 0))}`,
+    item.providerType || "provider"
+  ];
+  const featureLabels = {
+    basePriority: "base",
+    textMatchScore: "text",
+    navigationScore: "nav",
+    zeroInputScore: "zero",
+    frequencyScore: "freq",
+    recencyScore: "rec",
+    providerAffinityScore: "aff",
+    providerDemotion: "demote",
+    typoPenalty: "typo"
+  };
+
+  Object.entries(featureLabels).forEach(([key, label]) => {
+    const value = Number(features[key]);
+    if (!Number.isFinite(value) || value === 0) {
+      return;
+    }
+
+    parts.push(`${label} ${Math.round(value)}`);
+  });
+
+  return parts.join(" · ");
+}
+
 function renderSearchSuggestions(items, { query = "", remoteStats = {} } = {}) {
   if (!canShowSearchSuggestions() || !searchSuggestShell || !searchSuggestList) {
     return;
@@ -1008,12 +1591,23 @@ function renderSearchSuggestions(items, { query = "", remoteStats = {} } = {}) {
     button.id = item.domId;
     button.dataset.searchSuggestIndex = String(index);
     button.dataset.searchSuggestKind = item.action;
+    button.dataset.searchSuggestProvider = item.providerType || getSearchSuggestionProviderType(item);
     button.setAttribute("role", "option");
     button.setAttribute("aria-selected", "false");
 
     const icon = document.createElement("span");
     icon.className = "search-suggest-item__icon";
-    icon.textContent = item.icon || "S";
+    if (item.action === "search") {
+      const iconSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      iconSvg.setAttribute("viewBox", "0 0 24 24");
+      iconSvg.setAttribute("aria-hidden", "true");
+      const iconPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      iconPath.setAttribute("d", "M10.5 5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 0 0 0-11Zm7.5 13l-3.1-3.1");
+      iconSvg.appendChild(iconPath);
+      icon.appendChild(iconSvg);
+    } else {
+      icon.textContent = item.icon || "S";
+    }
 
     const copy = document.createElement("span");
     copy.className = "search-suggest-item__copy";
@@ -1026,11 +1620,21 @@ function renderSearchSuggestions(items, { query = "", remoteStats = {} } = {}) {
     meta.className = "search-suggest-item__meta";
     meta.textContent = item.meta || "";
 
+    const debugInfo = formatSearchSuggestionDebugInfo(item);
+    if (debugInfo) {
+      const debug = document.createElement("span");
+      debug.className = "search-suggest-item__debug";
+      debug.textContent = debugInfo;
+      debug.title = debugInfo;
+      copy.append(label, meta, debug);
+    } else {
+      copy.append(label, meta);
+    }
+
     const badge = document.createElement("span");
     badge.className = "search-suggest-item__badge";
     badge.textContent = item.badge || "";
 
-    copy.append(label, meta);
     button.append(icon, copy, badge);
     searchSuggestList.appendChild(button);
   });
@@ -1085,7 +1689,10 @@ function executeSearchSuggestion(index = searchSuggestionActiveIndex) {
       title: item.title || item.label,
       url: item.url,
       meta: item.recentMeta || getHostLabel(item.url),
-      type: item.recentType || "link"
+      type: item.recentType || "link",
+      providerType: item.providerType || getSearchSuggestionProviderType(item),
+      badge: item.badge || "",
+      query: searchSuggestionRenderedQuery
     });
     window.location.href = item.url;
     return;
@@ -1093,7 +1700,11 @@ function executeSearchSuggestion(index = searchSuggestionActiveIndex) {
 
   searchInput.value = item.value;
   closeSearchSuggestions();
-  submitSearch(item.value);
+  submitSearch(item.value, {
+    providerType: item.providerType || getSearchSuggestionProviderType(item),
+    badge: item.badge || "",
+    query: searchSuggestionRenderedQuery
+  });
 }
 
 async function fetchRemoteSearchSuggestions(query, requestId) {
@@ -1101,8 +1712,9 @@ async function fetchRemoteSearchSuggestions(query, requestId) {
   searchSuggestionAbortController = controller;
 
   try {
+    const debugParam = state.suggestDebug ? "&debug=1" : "";
     const response = await fetch(
-      `${SEARCH_SUGGEST_API_ENDPOINT}?q=${encodeURIComponent(query)}&engine=${encodeURIComponent(state.engine)}&locale=${encodeURIComponent(getSearchSuggestionLocale())}`,
+      `${SEARCH_SUGGEST_API_ENDPOINT}?q=${encodeURIComponent(query)}&engine=${encodeURIComponent(state.engine)}&locale=${encodeURIComponent(getSearchSuggestionLocale())}${debugParam}`,
       {
         signal: controller.signal,
         mode: "cors",
@@ -1128,7 +1740,13 @@ async function fetchRemoteSearchSuggestions(query, requestId) {
         stats: {
           searchCount: 0,
           contentCount: 0,
-          rootCount: 0
+          rootCount: 0,
+          entityCount: 0,
+          siteCount: 0,
+          spellCount: 0,
+          zeroCount: 0,
+          providerCounts: {},
+          model: ""
         }
       };
     }
@@ -1138,7 +1756,13 @@ async function fetchRemoteSearchSuggestions(query, requestId) {
       stats: {
         searchCount: Number(payload.stats?.searchCount) || 0,
         contentCount: Number(payload.stats?.contentCount) || 0,
-        rootCount: Number(payload.stats?.rootCount) || 0
+        rootCount: Number(payload.stats?.rootCount) || 0,
+        entityCount: Number(payload.stats?.entityCount) || 0,
+        siteCount: Number(payload.stats?.siteCount) || 0,
+        spellCount: Number(payload.stats?.spellCount) || 0,
+        zeroCount: Number(payload.stats?.zeroCount) || 0,
+        providerCounts: payload.stats?.providerCounts || {},
+        model: payload.stats?.model || ""
       }
     };
   } catch (error) {
@@ -1152,7 +1776,13 @@ async function fetchRemoteSearchSuggestions(query, requestId) {
       stats: {
         searchCount: 0,
         contentCount: 0,
-        rootCount: 0
+        rootCount: 0,
+        entityCount: 0,
+        siteCount: 0,
+        spellCount: 0,
+        zeroCount: 0,
+        providerCounts: {},
+        model: ""
       }
     };
   } finally {
@@ -1182,7 +1812,13 @@ function refreshSearchSuggestions({ immediate = false } = {}) {
       remoteStats: {
         searchCount: 0,
         contentCount: 0,
-        rootCount: 0
+        rootCount: 0,
+        entityCount: 0,
+        siteCount: 0,
+        spellCount: 0,
+        zeroCount: 0,
+        providerCounts: {},
+        model: ""
       }
     });
 
@@ -1224,6 +1860,7 @@ function createQuickLinkCard(link) {
   anchor.rel = "noreferrer";
   anchor.dataset.recentLink = "";
   anchor.dataset.recentTitle = link.title;
+  anchor.dataset.recentProviderType = "quick_link";
 
   const lens = document.createElement("div");
   lens.className = "liquid-lens liquid-lens--card";
@@ -1281,6 +1918,7 @@ function createSheetLink(link) {
   anchor.rel = "noreferrer";
   anchor.dataset.recentLink = "";
   anchor.dataset.recentTitle = link.title;
+  anchor.dataset.recentProviderType = "quick_link";
   anchor.textContent = link.title;
   return anchor;
 }
@@ -1520,6 +2158,7 @@ function renderRecentEntries() {
     item.dataset.recentTitle = entry.title;
     item.dataset.recentMeta = entry.meta || "";
     item.dataset.recentType = entry.type || "link";
+    item.dataset.recentProviderType = entry.type === "search" ? "recent_search" : "recent_link";
 
     const icon = document.createElement("span");
     icon.className = "recent-item__icon";
@@ -1558,18 +2197,34 @@ function addRecentEntry(entry) {
     return;
   }
 
+  const now = Date.now();
   const normalizedEntry = {
     title: entry.title.trim(),
     url: entry.url,
     meta: entry.meta || getHostLabel(entry.url),
     type: entry.type || "link",
-    engineLabel: entry.engineLabel || ""
+    engineLabel: entry.engineLabel || "",
+    lastProviderType: entry.providerType || entry.lastProviderType || "",
+    lastBadge: entry.badge || entry.lastBadge || "",
+    lastQuery: entry.query || entry.lastQuery || ""
   };
+  const incomingKey = createHistoryEntryKey(normalizedEntry);
+  const currentHistory = getHistoryEntriesForSuggestions();
+  const previousEntry = currentHistory.find((item) => createHistoryEntryKey(item) === incomingKey) || null;
+  const enrichedEntry = {
+    ...previousEntry,
+    ...normalizedEntry,
+    visitCount: (Number(previousEntry?.visitCount) || 0) + 1,
+    firstVisitedAt: previousEntry?.firstVisitedAt || now,
+    lastVisitedAt: now
+  };
+  const nextHistory = [
+    enrichedEntry,
+    ...currentHistory.filter((item) => createHistoryEntryKey(item) !== incomingKey)
+  ].slice(0, MAX_HISTORY_ITEMS);
 
-  stateStore.replaceRecent([
-    normalizedEntry,
-    ...stateStore.read("recent").filter((item) => item.url !== normalizedEntry.url)
-  ]);
+  stateStore.write("history", nextHistory);
+  stateStore.replaceRecent(nextHistory.slice(0, MAX_RECENT_ITEMS));
 }
 
 function syncWallpaperControls() {
@@ -1822,6 +2477,184 @@ function resolveLayoutMode() {
 
 function syncLayoutMode() {
   body.dataset.layout = resolveLayoutMode();
+}
+
+function isWindowsChromiumBrowser() {
+  const userAgent = navigator.userAgent || "";
+  const platform = navigator.userAgentData?.platform || navigator.platform || "";
+  const isWindows = /Windows|Win/i.test(`${platform} ${userAgent}`);
+  const isChromium = /(?:Chrome|Chromium)\//i.test(userAgent);
+  const isDifferentChromiumBrowser = /(?:Edg|OPR|Opera|SamsungBrowser)\//i.test(userAgent);
+
+  return isWindows && isChromium && !isDifferentChromiumBrowser;
+}
+
+function shouldUseDesktopOverlayScrollbar() {
+  return Boolean(overlayScrollbar && overlayScrollbarThumb && isDesktopLayout() && isWindowsChromiumBrowser());
+}
+
+function updateDesktopOverlayScrollbar() {
+  overlayScrollbarFrame = 0;
+
+  if (!shouldUseDesktopOverlayScrollbar()) {
+    return;
+  }
+
+  const root = document.documentElement;
+  const viewportHeight = root.clientHeight || window.innerHeight;
+  const scrollHeight = Math.max(root.scrollHeight, body.scrollHeight);
+  const maximumScroll = Math.max(0, scrollHeight - viewportHeight);
+  const trackHeight = overlayScrollbar.clientHeight;
+  const hasScrollRange = maximumScroll > 1 && trackHeight > 0;
+
+  root.classList.toggle("has-overlay-scroll-range", hasScrollRange);
+  if (!hasScrollRange) {
+    return;
+  }
+
+  const thumbHeight = Math.min(trackHeight, Math.max(40, trackHeight * (viewportHeight / scrollHeight)));
+  const thumbTravel = Math.max(0, trackHeight - thumbHeight);
+  const scrollProgress = Math.min(1, Math.max(0, window.scrollY / maximumScroll));
+
+  overlayScrollbarThumb.style.height = `${thumbHeight}px`;
+  overlayScrollbarThumb.style.transform = `translate3d(0, ${thumbTravel * scrollProgress}px, 0)`;
+}
+
+function scheduleDesktopOverlayScrollbarUpdate() {
+  if (overlayScrollbarFrame || !shouldUseDesktopOverlayScrollbar()) {
+    return;
+  }
+
+  overlayScrollbarFrame = requestAnimationFrame(updateDesktopOverlayScrollbar);
+}
+
+function hideDesktopOverlayScrollbar() {
+  if (overlayScrollbarDrag) {
+    return;
+  }
+
+  document.documentElement.classList.remove("is-overlay-scrollbar-visible");
+}
+
+function showDesktopOverlayScrollbar(autoHideDelay = 900) {
+  if (!shouldUseDesktopOverlayScrollbar()) {
+    return;
+  }
+
+  scheduleDesktopOverlayScrollbarUpdate();
+  document.documentElement.classList.add("is-overlay-scrollbar-visible");
+  window.clearTimeout(overlayScrollbarHideTimer);
+
+  if (autoHideDelay > 0 && !overlayScrollbarDrag) {
+    overlayScrollbarHideTimer = window.setTimeout(hideDesktopOverlayScrollbar, autoHideDelay);
+  }
+}
+
+function syncDesktopOverlayScrollbarMode() {
+  const root = document.documentElement;
+  const shouldEnable = shouldUseDesktopOverlayScrollbar();
+
+  root.classList.toggle("uses-overlay-scrollbar", shouldEnable);
+  overlayScrollbar.hidden = !shouldEnable;
+
+  if (shouldEnable) {
+    scheduleDesktopOverlayScrollbarUpdate();
+    return;
+  }
+
+  root.classList.remove(
+    "has-overlay-scroll-range",
+    "is-overlay-scrollbar-visible",
+    "is-overlay-scrollbar-dragging"
+  );
+  window.clearTimeout(overlayScrollbarHideTimer);
+}
+
+function scrollFromDesktopOverlayPointer(clientY) {
+  if (!overlayScrollbarDrag) {
+    return;
+  }
+
+  const root = document.documentElement;
+  const trackRect = overlayScrollbar.getBoundingClientRect();
+  const thumbHeight = overlayScrollbarThumb.getBoundingClientRect().height;
+  const thumbTravel = Math.max(0, trackRect.height - thumbHeight);
+  const maximumScroll = Math.max(0, Math.max(root.scrollHeight, body.scrollHeight) - root.clientHeight);
+  const thumbTop = Math.min(
+    thumbTravel,
+    Math.max(0, clientY - trackRect.top - overlayScrollbarDrag.offsetY)
+  );
+
+  window.scrollTo(0, thumbTravel ? (thumbTop / thumbTravel) * maximumScroll : 0);
+}
+
+function finishDesktopOverlayScrollbarDrag(event) {
+  if (!overlayScrollbarDrag || (event && event.pointerId !== overlayScrollbarDrag.pointerId)) {
+    return;
+  }
+
+  if (event && overlayScrollbar.hasPointerCapture(event.pointerId)) {
+    overlayScrollbar.releasePointerCapture(event.pointerId);
+  }
+
+  overlayScrollbarDrag = null;
+  document.documentElement.classList.remove("is-overlay-scrollbar-dragging");
+  showDesktopOverlayScrollbar(700);
+}
+
+function initDesktopOverlayScrollbar() {
+  if (!overlayScrollbar || !overlayScrollbarThumb) {
+    return;
+  }
+
+  overlayScrollbar.addEventListener("pointerdown", (event) => {
+    if (!shouldUseDesktopOverlayScrollbar()) {
+      return;
+    }
+
+    const thumbRect = overlayScrollbarThumb.getBoundingClientRect();
+    const isThumbTarget = event.target === overlayScrollbarThumb;
+    overlayScrollbarDrag = {
+      pointerId: event.pointerId,
+      offsetY: isThumbTarget ? event.clientY - thumbRect.top : thumbRect.height / 2
+    };
+
+    overlayScrollbar.setPointerCapture(event.pointerId);
+    document.documentElement.classList.add("is-overlay-scrollbar-dragging");
+    window.clearTimeout(overlayScrollbarHideTimer);
+    scrollFromDesktopOverlayPointer(event.clientY);
+    event.preventDefault();
+  });
+
+  overlayScrollbar.addEventListener("pointermove", (event) => {
+    if (overlayScrollbarDrag?.pointerId === event.pointerId) {
+      scrollFromDesktopOverlayPointer(event.clientY);
+    }
+  });
+  overlayScrollbar.addEventListener("pointerup", finishDesktopOverlayScrollbarDrag);
+  overlayScrollbar.addEventListener("pointercancel", finishDesktopOverlayScrollbarDrag);
+
+  window.addEventListener("scroll", () => {
+    if (!shouldUseDesktopOverlayScrollbar()) {
+      return;
+    }
+
+    scheduleDesktopOverlayScrollbarUpdate();
+    showDesktopOverlayScrollbar();
+  }, { passive: true });
+
+  window.addEventListener("mousemove", (event) => {
+    if (shouldUseDesktopOverlayScrollbar() && window.innerWidth - event.clientX <= 24) {
+      showDesktopOverlayScrollbar();
+    }
+  }, { passive: true });
+
+  if (typeof ResizeObserver === "function") {
+    overlayScrollbarResizeObserver = new ResizeObserver(scheduleDesktopOverlayScrollbarUpdate);
+    overlayScrollbarResizeObserver.observe(body);
+  }
+
+  syncDesktopOverlayScrollbarMode();
 }
 
 function isDesktopLayout() {
@@ -2621,6 +3454,11 @@ function applyState() {
 
   document.querySelectorAll("[data-engine-choice]").forEach((button) => {
     button.classList.toggle("is-active", button.dataset.engineChoice === state.engine);
+  });
+
+  document.querySelectorAll("[data-suggest-debug-choice]").forEach((button) => {
+    const isEnabled = button.dataset.suggestDebugChoice === "on";
+    button.classList.toggle("is-active", isEnabled === state.suggestDebug);
   });
 
   syncComponentPicker();
@@ -3523,7 +4361,7 @@ function normalizeUrl(value) {
   return /^https?:\/\//i.test(value) ? value : `https://${value}`;
 }
 
-function submitSearch(rawValue) {
+function submitSearch(rawValue, source = {}) {
   closeSearchSuggestions();
 
   const value = rawValue.trim();
@@ -3538,7 +4376,10 @@ function submitSearch(rawValue) {
       title: getHostLabel(normalizedUrl),
       url: normalizedUrl,
       meta: "网址直达",
-      type: "link"
+      type: "link",
+      providerType: source.providerType || "direct",
+      badge: source.badge || "直达",
+      query: source.query || value
     });
     window.location.href = normalizedUrl;
     return;
@@ -3553,7 +4394,10 @@ function submitSearch(rawValue) {
     url: searchUrl,
     meta: "搜索记录",
     type: "search",
-    engineLabel
+    engineLabel,
+    providerType: source.providerType || "typed_search",
+    badge: source.badge || "搜索",
+    query: source.query || value
   });
 
   window.location.href = searchUrl;
@@ -3990,6 +4834,13 @@ document.querySelectorAll("[data-engine-choice]").forEach((button) => {
   });
 });
 
+document.querySelectorAll("[data-suggest-debug-choice]").forEach((button) => {
+  button.addEventListener("click", () => {
+    stateStore.write("suggestDebug", button.dataset.suggestDebugChoice === "on");
+    applyState();
+  });
+});
+
 document.querySelectorAll("[data-component-choice]").forEach((button) => {
   button.addEventListener("click", () => {
     toggleComponentVisibility(button.dataset.componentChoice);
@@ -4014,7 +4865,9 @@ document.addEventListener("click", (event) => {
     title: (link.dataset.recentTitle || link.textContent || getHostLabel(link.href)).trim(),
     url: link.href,
     meta: link.dataset.recentMeta || getHostLabel(link.href),
-    type: link.dataset.recentType || "link"
+    type: link.dataset.recentType || "link",
+    providerType: link.dataset.recentProviderType || "link_click",
+    badge: link.dataset.recentProviderType === "quick_link" ? "快捷" : "最近"
   });
 });
 
@@ -4329,6 +5182,7 @@ document.addEventListener("keydown", (event) => {
 function handleViewportResize() {
   syncLayoutMode();
   syncViewportHeight();
+  syncDesktopOverlayScrollbarMode();
   syncCropLayout(true);
   syncLiquidGlass();
   syncParallax();
@@ -4416,6 +5270,7 @@ if (systemThemeQuery) {
   }
 }
 
+initDesktopOverlayScrollbar();
 handleViewportResize();
 closeCropper();
 applyState();

@@ -28,6 +28,16 @@ This project uses one shared state/storage framework in [`script.js`](./script.j
 - Clear persisted value:
   `stateStore.persist("wallpaper", "")`
 
+## Search History Split
+
+- `recent`: only the visible recent panel, capped at 4 items.
+- `history`: hidden ranking memory for search suggestions, capped at 48 items.
+- `suggestDebug`: developer-facing switch that shows suggestion provider, score, and feature breakdown in the suggestion list.
+- `addRecentEntry(entry)`: updates both fields, increments `visitCount`, refreshes `lastVisitedAt`, and records the last suggestion provider.
+- `stateStore.clearRecent()`: clears both visible recent entries and hidden ranking history.
+
+Do not rank search suggestions directly from `recent` unless `history` is empty for backward compatibility.
+
 ## Guardrail
 
 `state` is wrapped in a guarded `Proxy`. Direct writes still work technically, but they log a warning in the console so accidental bypasses are easier to catch during development.
