@@ -8,7 +8,7 @@
 - 新线程在开始改动前，先检查 [`docs/threads/`](/Volumes/HP%20P900/goole_ui_pro/docs/threads/README.md) 是否已经有同类任务的交接文档
 - 搜索联想继续迭代时，优先沿用 provider/ranker 模型，不要回退成前端或 API 里各自手写排序
 - 本地 `query_template` 只能作为远端不足时的兜底补位；继续调体验时优先扩充真实 provider 或意图词表，不要再用一组固定后缀铺满所有 query
-- 下次能接触实体 Windows 设备时，复核悬浮滚动条在 Chrome 触控板、鼠标滚轮和 100%/125% 系统缩放下的滑块尺寸与拖拽手感
+- 下次能接触实体 Windows 设备时，复核悬浮滚动条在 Chrome 触控板、鼠标滚轮和 100%/125% 系统缩放下的滑块尺寸、拖拽手感，以及 logo 与组件组的新间距
 
 ## 建议下一批可继续推进的方向
 
