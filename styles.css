@@ -224,6 +224,44 @@ html.uses-overlay-scrollbar body::-webkit-scrollbar {
   height: 0;
 }
 
+html.uses-overlay-scrollbar .sheet {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+html.uses-overlay-scrollbar .sheet::-webkit-scrollbar {
+  width: 10px;
+}
+
+html.uses-overlay-scrollbar .sheet::-webkit-scrollbar-track,
+html.uses-overlay-scrollbar .sheet::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+html.uses-overlay-scrollbar .sheet::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  background-clip: padding-box;
+  transition: background-color 180ms ease;
+}
+
+html.uses-overlay-scrollbar .sheet.is-sheet-scrollbar-visible {
+  scrollbar-color: rgba(73, 79, 90, 0.46) transparent;
+}
+
+html.uses-overlay-scrollbar .sheet.is-sheet-scrollbar-visible::-webkit-scrollbar-thumb {
+  background-color: rgba(73, 79, 90, 0.46);
+}
+
+html.uses-overlay-scrollbar body[data-theme="night"] .sheet.is-sheet-scrollbar-visible {
+  scrollbar-color: rgba(231, 235, 243, 0.48) transparent;
+}
+
+html.uses-overlay-scrollbar body[data-theme="night"] .sheet.is-sheet-scrollbar-visible::-webkit-scrollbar-thumb {
+  background-color: rgba(231, 235, 243, 0.48);
+}
+
 .overlay-scrollbar {
   position: fixed;
   top: 5px;
@@ -276,7 +314,8 @@ body[data-theme="night"] .overlay-scrollbar .overlay-scrollbar__thumb {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .overlay-scrollbar {
+  .overlay-scrollbar,
+  html.uses-overlay-scrollbar .sheet::-webkit-scrollbar-thumb {
     transition: none;
   }
 }

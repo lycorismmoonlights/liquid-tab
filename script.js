@@ -421,6 +421,7 @@ let overlayScrollbarFrame = 0;
 let overlayScrollbarHideTimer = 0;
 let overlayScrollbarResizeObserver = null;
 let overlayScrollbarDrag = null;
+const sheetScrollbarHideTimers = new WeakMap();
 let mobileLiquidSnapshotUrl = "";
 let mobileLiquidSnapshotWidth = 0;
 let mobileLiquidSnapshotHeight = 0;
@@ -2570,6 +2571,70 @@ function syncDesktopOverlayScrollbarMode() {
   window.clearTimeout(overlayScrollbarHideTimer);
 }
 
+function hideSheetOverlayScrollbar(sheet) {
+  if (!(sheet instanceof HTMLElement)) {
+    return;
+  }
+
+  sheet.classList.remove("is-sheet-scrollbar-visible");
+  window.clearTimeout(sheetScrollbarHideTimers.get(sheet));
+  sheetScrollbarHideTimers.delete(sheet);
+}
+
+function showSheetOverlayScrollbar(sheet, autoHideDelay = 900) {
+  if (
+    !(sheet instanceof HTMLElement) ||
+    !shouldUseDesktopOverlayScrollbar() ||
+    sheet.hidden ||
+    sheet.scrollHeight <= sheet.clientHeight + 1
+  ) {
+    return;
+  }
+
+  sheet.classList.add("is-sheet-scrollbar-visible");
+  window.clearTimeout(sheetScrollbarHideTimers.get(sheet));
+
+  if (autoHideDelay > 0) {
+    const timer = window.setTimeout(() => hideSheetOverlayScrollbar(sheet), autoHideDelay);
+    sheetScrollbarHideTimers.set(sheet, timer);
+  }
+}
+
+function syncSheetOverlayScrollbarMode() {
+  [tabsSheet, settingsSheet].forEach((sheet) => {
+    if (!shouldUseDesktopOverlayScrollbar() || sheet.scrollHeight <= sheet.clientHeight + 1) {
+      hideSheetOverlayScrollbar(sheet);
+    }
+  });
+}
+
+function initSheetOverlayScrollbars() {
+  [tabsSheet, settingsSheet].forEach((sheet) => {
+    if (!(sheet instanceof HTMLElement)) {
+      return;
+    }
+
+    sheet.addEventListener("scroll", () => showSheetOverlayScrollbar(sheet), { passive: true });
+    sheet.addEventListener("mousemove", (event) => {
+      const rect = sheet.getBoundingClientRect();
+      if (rect.right - event.clientX <= 24) {
+        showSheetOverlayScrollbar(sheet);
+      }
+    }, { passive: true });
+    sheet.addEventListener("pointerdown", (event) => {
+      const rect = sheet.getBoundingClientRect();
+      if (rect.right - event.clientX <= 24) {
+        showSheetOverlayScrollbar(sheet, 1200);
+      }
+    }, { passive: true });
+    sheet.addEventListener("mouseleave", () => {
+      if (sheet.classList.contains("is-sheet-scrollbar-visible")) {
+        showSheetOverlayScrollbar(sheet, 500);
+      }
+    }, { passive: true });
+  });
+}
+
 function scrollFromDesktopOverlayPointer(clientY) {
   if (!overlayScrollbarDrag) {
     return;
@@ -4416,6 +4481,8 @@ function closeSheets() {
   tabsSheet.hidden = true;
   settingsSheet.hidden = true;
   sheetBackdrop.hidden = true;
+  hideSheetOverlayScrollbar(tabsSheet);
+  hideSheetOverlayScrollbar(settingsSheet);
   syncParallax();
 }
 
@@ -4438,6 +4505,7 @@ function openSheet(sheet) {
   if (sheet === tabsSheet) {
     renderQuickLinks();
   }
+  requestAnimationFrame(syncSheetOverlayScrollbarMode);
   syncParallax();
 }
 
@@ -5183,6 +5251,7 @@ function handleViewportResize() {
   syncLayoutMode();
   syncViewportHeight();
   syncDesktopOverlayScrollbarMode();
+  syncSheetOverlayScrollbarMode();
   syncCropLayout(true);
   syncLiquidGlass();
   syncParallax();
@@ -5271,6 +5340,7 @@ if (systemThemeQuery) {
 }
 
 initDesktopOverlayScrollbar();
+initSheetOverlayScrollbars();
 handleViewportResize();
 closeCropper();
 applyState();
