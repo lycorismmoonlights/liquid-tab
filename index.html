@@ -286,6 +286,15 @@
     </div>
 
     <div class="setting-group">
+      <p class="setting-label">联想调试</p>
+      <div class="segmented">
+        <button class="segment is-active" data-suggest-debug-choice="off" type="button">关闭</button>
+        <button class="segment" data-suggest-debug-choice="on" type="button">显示分数</button>
+      </div>
+      <p class="setting-hint">打开后，联想项会显示 provider、score 和主要排序特征，用来确认 Chrome 式排序确实在工作。</p>
+    </div>
+
+    <div class="setting-group">
       <label class="toggle-row" for="motion-toggle">
         <span>
           <strong>降低动态效果</strong>
@@ -303,6 +312,11 @@
 
     <p class="sheet-note">iPhone 上想更像独立标签页：Safari 打开后点“分享”，再选“添加到主屏幕”。自定义壁纸只保存在当前浏览器，不会同步到别的设备。</p>
   </section>
+
+  <div class="overlay-scrollbar" id="overlay-scrollbar" aria-hidden="true">
+    <div class="overlay-scrollbar__thumb" id="overlay-scrollbar-thumb"></div>
+  </div>
+
   <script src="vendor/html2canvas.min.js"></script>
   <script src="script.js"></script>
 </body>

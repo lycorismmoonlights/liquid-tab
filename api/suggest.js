@@ -24,24 +24,10 @@ module.exports = async function handler(req, res) {
   const query = normalizeQuery(req.query?.q || "");
   const engine = normalizeQuery(req.query?.engine || "google").toLowerCase() || "google";
   const locale = normalizeQuery(req.query?.locale || "zh-CN") || "zh-CN";
-
-  if (!query) {
-    sendJson(res, 200, {
-      ok: true,
-      query: "",
-      roots: [],
-      suggestions: [],
-      stats: {
-        searchCount: 0,
-        contentCount: 0,
-        rootCount: 0
-      }
-    });
-    return;
-  }
+  const debug = req.query?.debug === "1" || req.query?.debug === "true";
 
   try {
-    const payload = await getRemoteSuggestions({ query, engine, locale });
+    const payload = await getRemoteSuggestions({ query, engine, locale, debug });
     sendJson(res, 200, {
       ok: true,
       ...payload
