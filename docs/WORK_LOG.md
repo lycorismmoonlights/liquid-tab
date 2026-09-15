@@ -4,6 +4,21 @@
 
 ---
 
+## 2026-09-16
+
+### 主题
+
+搜索联想生产发布与复核完成
+
+- 功能提交 `6c77b0e` 已推送 `origin/codex/suggest-freshness-ranking`，未合并 `main`，原 PR #1 未修改
+- 09-15 发布生产部署 `dpl_D3xLfy5iW7G8NCwm73cHfvjuEZi5`，09-16 复核状态为 Ready，正式域名为 `https://liquid-tab.vercel.app`
+- 正式站首页与脚本 HTTP 200，线上 `script.js` 与本地逐字一致；`黑寡妇`、`iphone`、`github` 接口均返回 HTTP 200 和 `omnibox-freshness-ranker-v3`
+- 生产页移动端 393x852 实测近期报道更新、候选可见且无横向溢出；浏览器控制台 0 错误/警告。真实手机软键盘尚未验证
+- 再次运行 `npm test`，9 项通过；最近 24 小时该部署无 5xx 日志，但有一条 `DEP0169 url.parse()` 弃用警告，对应请求成功，调用来源未定位
+- 热度仍为引擎顺序与共同推荐的近似信号，近期内容按真实发布日期加权；不宣称接入全网实时搜索量
+
+---
+
 ## 2026-09-15
 
 ### 主题
