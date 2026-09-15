@@ -5,6 +5,8 @@
 .idea/
 .vercel/
 node_modules/
+.playwright-cli/
+output/
 local.properties
 captures/
 build/

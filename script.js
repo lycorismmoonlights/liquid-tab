@@ -670,7 +670,7 @@ function createHistoryEntryKey(entry) {
 }
 
 function getHistorySignalFeatures(entry, itemProviderType = "") {
-  if (!entry) {
+  if (!entry || !Number.isFinite(Number(entry.visitCount)) || Number(entry.visitCount) <= 0) {
     return {
       frequencyScore: 0,
       recencyScore: 0,
@@ -679,7 +679,7 @@ function getHistorySignalFeatures(entry, itemProviderType = "") {
   }
 
   const visitCount = Math.max(1, Number(entry.visitCount || 1));
-  const frequencyScore = Math.min(72, Math.log2(visitCount + 1) * 24);
+  const rawFrequencyScore = Math.min(72, Math.log2(visitCount + 1) * 24);
   const ageMs = Date.now() - Number(entry.lastVisitedAt || 0);
   let recencyScore = 0;
 
@@ -701,7 +701,8 @@ function getHistorySignalFeatures(entry, itemProviderType = "") {
   const providerAffinityScore = entry.lastProviderType && entry.lastProviderType === itemProviderType ? 10 : 0;
 
   return {
-    frequencyScore: Math.round(frequencyScore),
+    frequencyScore: Math.round(rawFrequencyScore * (Number.isFinite(ageMs) && ageMs >= 0
+      ? Math.pow(0.5, ageMs / (14 * 86400000)) : 0)),
     recencyScore,
     providerAffinityScore
   };
@@ -1011,24 +1012,20 @@ function createLocalQueryExpansionItems(query, engineLabel, limit = 8) {
       icon: "S",
       meta,
       providerType: "query_template",
-      priority: 740 - index * 10
+      priority: 520 - index * 10
     }));
 }
 
 function getLocalQueryExpansionLimit(remoteSuggestions) {
   const remoteCount = Array.isArray(remoteSuggestions)
-    ? remoteSuggestions.filter((item) => item && item.providerType !== "query_template").length
+    ? remoteSuggestions.filter((item) => item && item.providerType !== "query_template" && item.providerType !== "root").length
     : 0;
 
-  if (remoteCount >= 7) {
-    return 1;
-  }
-
   if (remoteCount >= 4) {
-    return 3;
+    return 0;
   }
 
-  return 8;
+  return remoteCount ? 2 : 3;
 }
 
 function getSearchSuggestionMatchScore(item, query) {
@@ -1093,9 +1090,10 @@ const SEARCH_SUGGESTION_PROVIDER_QUOTAS = {
   recent_search: 3,
   quick_link: 3,
   zero: 4,
-  query_template: 8,
-  primary_engine: 4,
-  secondary_engine: 2,
+  query_template: 3,
+  primary_engine: 8,
+  secondary_engine: 4,
+  fresh_content: 2,
   entity: 2,
   site: 2,
   content: 2,
@@ -1105,6 +1103,7 @@ const SEARCH_SUGGESTION_PROVIDER_QUOTAS = {
 
 const SEARCH_SUGGESTION_FEATURE_WEIGHTS = {
   basePriority: 1,
+  remoteRankScore: 1,
   textMatchScore: 1,
   navigationScore: 1,
   zeroInputScore: 1,
@@ -1116,6 +1115,11 @@ const SEARCH_SUGGESTION_FEATURE_WEIGHTS = {
 
 function createSearchSuggestionFeatureVector(item, query, providerType) {
   const historyFeatures = getHistorySignalFeatures(item, providerType);
+
+  // The API already scored relevance, source order and freshness. Apply it once.
+  if (Number.isFinite(item.relevance)) {
+    return { remoteRankScore: item.relevance, ...historyFeatures };
+  }
 
   return {
     basePriority: item.priority,
@@ -1150,12 +1154,15 @@ function scoreSearchSuggestionItem(item, query, index) {
 
 function sortSearchSuggestionItems(items, query) {
   const bestByKey = new Map();
+  const actionOrder = (item) => item.providerType === "direct" ? 2 : item.providerType === "typed_search" ? 1 : 0;
 
   items.forEach((item, index) => {
     const scored = scoreSearchSuggestionItem(item, query, index);
     const previous = bestByKey.get(scored.key);
 
-    if (!previous || scored._score > previous._score) {
+    if (!previous || actionOrder(scored) > actionOrder(previous) || (
+      actionOrder(scored) === actionOrder(previous) && scored._score > previous._score
+    )) {
       bestByKey.set(scored.key, scored);
     }
   });
@@ -1163,8 +1170,8 @@ function sortSearchSuggestionItems(items, query) {
   const providerCounts = {};
   const ranked = Array.from(bestByKey.values())
     .sort((left, right) => (
+      actionOrder(right) - actionOrder(left) ||
       right._score - left._score ||
-      left.label.length - right.label.length ||
       left._index - right._index
     ));
 
@@ -1537,6 +1544,7 @@ function formatSearchSuggestionDebugInfo(item) {
   ];
   const featureLabels = {
     basePriority: "base",
+    remoteRankScore: "remote",
     textMatchScore: "text",
     navigationScore: "nav",
     zeroInputScore: "zero",
@@ -1555,6 +1563,16 @@ function formatSearchSuggestionDebugInfo(item) {
 
     parts.push(`${label} ${Math.round(value)}`);
   });
+
+  if (item.sourceRank) {
+    parts.push(`source rank ${item.sourceRank}`);
+  }
+  if (item.engineSources?.length > 1) {
+    parts.push(`engines ${item.engineSources.length}`);
+  }
+  if (item.publishedAt) {
+    parts.push(`published ${item.publishedAt.slice(0, 10)}`);
+  }
 
   return parts.join(" · ");
 }

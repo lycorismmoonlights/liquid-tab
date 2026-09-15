@@ -5,7 +5,9 @@ const { getRemoteSuggestions, normalizeQuery } = require("./_lib/search-suggest"
 function sendJson(res, statusCode, payload) {
   res.statusCode = statusCode;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader("Cache-Control", "public, max-age=0, s-maxage=300, stale-while-revalidate=600");
+  res.setHeader("Cache-Control", statusCode === 200
+    ? "public, max-age=0, s-maxage=60, stale-while-revalidate=60"
+    : "no-store");
   res.end(JSON.stringify(payload));
 }
 

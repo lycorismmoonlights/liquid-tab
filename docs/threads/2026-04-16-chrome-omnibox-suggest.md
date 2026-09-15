@@ -1,5 +1,13 @@
 # 2026-04-16 Chrome Omnibox 搜索联想升级
 
+## 2026-09-15 更新
+
+- 后端升级到 `omnibox-freshness-ranker-v3`，引擎排名和独立引擎共同推荐作为热度近似信号；不是全网搜索量。
+- `api/_lib/recent-news.js` 从 Google News 读取已知媒体/官方来源，使用真实发布日期并限定 7 天、2 条候选；不把抓取时间或标题中的年份当作新鲜度。
+- 前端保留原始搜索/网址直达操作，其余远端结果使用一次后端总分；静态模板和过时历史降权。
+- 本地验证：`npm install`、`npm test`、`npm run dev`，默认 `http://127.0.0.1:4178`，端口可用 `PORT` 调整。
+- 本次工作从远端 `ed466bc` 恢复，分支为 `codex/suggest-freshness-ranking`；接手继续先读当前状态和工作日志。
+
 ## 背景
 
 用户希望搜索联想继续往 Chrome 的方向做。前一版已经有本地记录、快捷入口、词根扩展、搜索引擎联想和 Wikipedia 内容结果，但整体仍偏“数组拼接 + priority 排序”。

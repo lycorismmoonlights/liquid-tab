@@ -2,4 +2,9 @@ README.md
 .gitignore
 .vercelignore
 app
+node_modules
+tests
+scripts
+.playwright-cli
+output
 ._*

@@ -1,9 +1,11 @@
 "use strict";
 
+const { fetchRecentNews, getFreshnessScore } = require("./recent-news");
+
 const MAX_QUERY_LENGTH = 96;
-const MAX_ENGINE_SUGGESTIONS = 5;
+const MAX_ENGINE_SUGGESTIONS = 10;
 const MAX_CONTENT_SUGGESTIONS = 4;
-const MAX_RESULT_ITEMS = 8;
+const MAX_RESULT_ITEMS = 10;
 const REQUEST_TIMEOUT_MS = 1800;
 
 const ENGINE_LABELS = {
@@ -14,8 +16,9 @@ const ENGINE_LABELS = {
 
 const PROVIDER_QUOTAS = {
   zero: 5,
-  primary_engine: 4,
-  secondary_engine: 2,
+  primary_engine: 8,
+  secondary_engine: 4,
+  fresh_content: 2,
   entity: 2,
   site: 2,
   content: 2,
@@ -27,7 +30,7 @@ const PROVIDER_DEMOTIONS = {
   zero: 0,
   primary_engine: 0,
   secondary_engine: 28,
-  entity: 8,
+  entity: 98,
   site: 12,
   content: 34,
   root: 56,
@@ -38,6 +41,9 @@ const RANKER_FEATURE_WEIGHTS = {
   basePriority: 1,
   textMatchScore: 1,
   navigationScore: 1,
+  sourceRankScore: 1,
+  agreementScore: 1,
+  freshnessScore: 1,
   providerDemotion: -1,
   typoPenalty: -1
 };
@@ -394,7 +400,7 @@ async function fetchEngineSuggestions(engine, query) {
     return Array.isArray(payload?.[1]) ? payload[1].filter((entry) => typeof entry === "string") : [];
   }
 
-  const payload = await fetchJson(`https://suggestqueries.google.com/complete/search?client=firefox&hl=zh-CN&q=${encodeURIComponent(normalized)}`);
+  const payload = await fetchJson(`https://suggestqueries.google.com/complete/search?client=firefox&hl=zh-CN&ie=UTF-8&oe=UTF-8&q=${encodeURIComponent(normalized)}`);
   return Array.isArray(payload?.[1]) ? payload[1].filter((entry) => typeof entry === "string") : [];
 }
 
@@ -425,7 +431,7 @@ function createSearchSuggestionItems(values, { provider, query, badge, priority,
   return unique(values)
     .filter((value) => isReadableSuggestionText(value, query))
     .slice(0, MAX_ENGINE_SUGGESTIONS)
-    .map((value) => {
+    .map((value, index) => {
       const normalizedValue = normalizeQuery(value);
       const lowerValue = normalizedValue.toLowerCase();
       const exact = lowerValue === normalizedQuery;
@@ -440,6 +446,8 @@ function createSearchSuggestionItems(values, { provider, query, badge, priority,
         meta: `${providerLabel} · ${badge}`,
         provider: providerLabel,
         providerType,
+        sourceRank: index + 1,
+        rankSource: badge === "词根" ? "root" : "engine",
         priority: priority + (exact ? 90 : prefix ? 42 : 0),
         matchText: normalizedValue
       };
@@ -822,6 +830,10 @@ function createRankerFeatureVector(item, query, providerType) {
     basePriority: Number(item.priority) || 0,
     textMatchScore: getTextMatchScore(item, query),
     navigationScore: item.action === "navigate" ? 10 : 0,
+    sourceRankScore: item.rankSource === "engine" && Number.isInteger(item.sourceRank) && item.sourceRank > 0
+      ? Math.max(0, 154 - item.sourceRank * 14) : 0,
+    agreementScore: Math.max(0, Math.min(2, (item.engineSources?.length || 0) - 1)) * 50,
+    freshnessScore: item.providerType === "fresh_content" ? getFreshnessScore(item.publishedAt) : 0,
     providerDemotion: PROVIDER_DEMOTIONS[providerType] || 0,
     typoPenalty: Number(item.typoDistance || 0) * 26
   };
@@ -835,13 +847,27 @@ function scoreRankerFeatures(features) {
 
 function rankAndCullSuggestions(items, query, { debug = false } = {}) {
   const bestByKey = new Map();
+  const enginesByKey = new Map();
+
+  items.forEach((item) => {
+    if (item?.rankSource !== "engine" || !item.provider) {
+      return;
+    }
+    const key = getSuggestionCanonicalKey(item);
+    const sources = enginesByKey.get(key) || new Set();
+    sources.add(item.provider);
+    enginesByKey.set(key, sources);
+  });
 
   items.forEach((item, index) => {
     if (!item || !item.label || !item.action) {
       return;
     }
 
-    const ranked = rankSuggestionItem(item, query, index);
+    const ranked = rankSuggestionItem({
+      ...item,
+      engineSources: Array.from(enginesByKey.get(getSuggestionCanonicalKey(item)) || [])
+    }, query, index);
     const key = getSuggestionCanonicalKey(ranked);
     const previous = bestByKey.get(key);
 
@@ -857,7 +883,6 @@ function rankAndCullSuggestions(items, query, { debug = false } = {}) {
   const results = [];
   const rankedItems = Array.from(bestByKey.values()).sort((left, right) => (
     right.relevance - left.relevance ||
-    left.label.length - right.label.length ||
     left._index - right._index
   ));
 
@@ -894,14 +919,15 @@ function buildSuggestionStats(suggestions, roots) {
 
   return {
     searchCount: suggestions.filter((item) => item.action === "search").length,
-    contentCount: suggestions.filter((item) => item.providerType === "content").length,
+    contentCount: suggestions.filter((item) => item.providerType === "content" || item.providerType === "fresh_content").length,
+    freshCount: suggestions.filter((item) => item.providerType === "fresh_content").length,
     entityCount: suggestions.filter((item) => item.providerType === "entity").length,
     siteCount: suggestions.filter((item) => item.providerType === "site" || item.providerType === "zero").length,
     spellCount: suggestions.filter((item) => item.providerType === "spell").length,
     zeroCount: suggestions.filter((item) => item.providerType === "zero").length,
     rootCount: roots.length,
     providerCounts,
-    model: "omnibox-feature-ranker-v2"
+    model: "omnibox-freshness-ranker-v3"
   };
 }
 
@@ -933,19 +959,19 @@ async function getRemoteSuggestions({ query, engine = "google", locale = "zh-CN"
     }))
   ];
 
-  if (safeEngine !== "bing") {
-    searchTasks.push(
-      fetchEngineSuggestions("bing", roots[0]).then((values) => createSearchSuggestionItems(values, {
-        provider: "bing",
-        query: roots[0],
-        badge: "扩展",
-        priority: 760,
-        providerType: "secondary_engine"
-      }))
-    );
-  }
+  const secondaryEngine = safeEngine === "bing" ? "google" : "bing";
+  searchTasks.push(
+    fetchEngineSuggestions(secondaryEngine, roots[0]).then((values) => createSearchSuggestionItems(values, {
+      provider: secondaryEngine,
+      query: roots[0],
+      badge: "扩展",
+      priority: 810,
+      providerType: "secondary_engine"
+    }))
+  );
 
   const contentTasks = [
+    fetchRecentNews(normalizedQuery, locale),
     fetchWikipediaResults(roots[0], primaryLocale).then((entries) => createContentSuggestionItems(entries, {
       query: roots[0],
       badge: "内容",
@@ -993,7 +1019,7 @@ async function getRemoteSuggestions({ query, engine = "google", locale = "zh-CN"
     }
 
     if (result.status === "rejected") {
-      if (result.reason?.name === "AbortError") {
+      if (result.reason?.name === "AbortError" || result.reason?.name === "TimeoutError") {
         return;
       }
 
