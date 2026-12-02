@@ -33,6 +33,8 @@
 
 ## 新线程接手规则
 
+本项目的正式发布分支为 `production`。每次完成可上线的改动，都要运行 `npm test`，将本次改动提交并推送到 `origin/production`，然后确认正式域名 `https://liquid-tab.vercel.app` 已提供新版本。仅修改说明文档无需重新发布。若 Git 集成尚未触发部署，使用已关联项目的 `vercel deploy --prod --yes` 发布同一提交，并复核正式站资源。
+
 1. 新线程开始前，必须先按“先读顺序”完成阅读，这个顺序已经正式写入 [`docs/CONTEXT_MECHANISM.md`](/Volumes/HP%20P900/goole_ui_pro/docs/CONTEXT_MECHANISM.md)。
 2. 先确认当前任务是否已经在 [`docs/WORK_LOG.md`](/Volumes/HP%20P900/goole_ui_pro/docs/WORK_LOG.md) 或 `docs/threads/` 中有人做过。
 3. 如果命中已有记录，优先延续原文档，不要另起一套平行说明。

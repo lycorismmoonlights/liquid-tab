@@ -4,6 +4,15 @@
 
 ---
 
+## 2026-12-02
+
+- 在 `styles.css` 中调整搜索框左侧 G 的日间液态玻璃样式，在 `script.js` 中将圆标接入现有的 Chromium 折射滤镜。
+- 随后将 G 字形改为半透明四色笔画，加上斜向高光、细描边和下缘阴影。预览见 `output/playwright/search-mark-glass-g.png`。
+- 本地 Chrome 在 1280px 和 393px 宽度下均已验证滤镜生效、彩色字形和搜索输入正常。窄屏下另已检查纯透明和夜间模式的滤镜关闭。9 项回归测试通过。
+- 根据后续反馈，在 `index.html` 中把彩色字形换为单色 SVG，在 `styles.css` 中收轻底座高光并移除圆标的独立色散效果。Chrome 已检查桌面和窄屏下日夜主题与两种材质的全部 8 种组合。当前预览为 `output/playwright/search-mark-mono-day.png` 和 `output/playwright/search-mark-mono-night.png`。
+
+---
+
 ## 2026-09-16
 
 ### 主题
